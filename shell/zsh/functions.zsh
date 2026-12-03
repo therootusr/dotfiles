@@ -580,34 +580,39 @@ function kdebn() {
 }
 
 # Symmetric diff of file contents (by SHA256). Ignores paths/filenames; prints paths per tree.
+# Returns 1 on bad usage or if anything could not be read, else 0.
 function diff_tree_content() {
-  local d1 d2 t1f t2f o1 o2
-  d1="$(realpath $1)"
-  d2="$(realpath $2)"
-  t1f=$(mktemp) t2f=$(mktemp) o1=$(mktemp) o2=$(mktemp)
-  (cd "$d1" && find . -type d -name .git -prune -o -type f -exec sha256sum {} + 2>/dev/null) | sort -k1,1 > "$t1f"
-  (cd "$d2" && find . -type d -name .git -prune -o -type f -exec sha256sum {} + 2>/dev/null) | sort -k1,1 > "$t2f"
-  comm -23 <(cut -d' ' -f1 "$t1f" | sort -u) <(cut -d' ' -f1 "$t2f" | sort -u) > "$o1"
-  comm -13 <(cut -d' ' -f1 "$t1f" | sort -u) <(cut -d' ' -f1 "$t2f" | sort -u) > "$o2"
-  echo "Only in $d1:"
-  awk 'NR==FNR{a[$1];next} $1 in a {sub(/^[^ ]+  \*?/,""); print "  " $0}' "$o1" "$t1f"
-  echo "Only in $d2:"
-  awk 'NR==FNR{a[$1];next} $1 in a {sub(/^[^ ]+  \*?/,""); print "  " $0}' "$o2" "$t2f"
-  /usr/bin/rm -f "$t1f" "$t2f" "$o1" "$o2"
+  [[ $# -eq 2 && -d $1 && -d $2 ]] || { echo "usage: diff_tree_content <dir1> <dir2>" >&2; return 1; }
+  local t1=$(mktemp) t2=$(mktemp) rc=0
+  (cd "$1" && find . -type d -name .git -prune -o -type f -exec sha256sum {} +) > "$t1" || rc=1
+  (cd "$2" && find . -type d -name .git -prune -o -type f -exec sha256sum {} +) > "$t2" || rc=1
+  # Lines are "<hash>  <path>". Remember the hashes in the first file, then print
+  # the paths (from column 67) in the second file whose hash was not seen.
+  echo "Only in ${1:A}:"
+  awk 'FILENAME == ARGV[1] {seen[$1]; next}  !($1 in seen) {print "  " substr($0, 67)}' "$t2" "$t1"
+  echo "Only in ${2:A}:"
+  awk 'FILENAME == ARGV[1] {seen[$1]; next}  !($1 in seen) {print "  " substr($0, 67)}' "$t1" "$t2"
+  command rm -f "$t1" "$t2"
+  return $rc
 }
 
 # Symmetric diff by (basename, content). Same name + same content = match.
+# Returns 1 on bad usage or if anything could not be read, else 0.
 function diff_tree_name() {
-  local d1 d2 t1 t2
-  d1="$(realpath $1)" d2="$(realpath $2)"
-  t1=$(mktemp) t2=$(mktemp)
-  (cd "$d1" && find . -type d -name .git -prune -o -type f -exec sh -c 'for f; do printf "%s\t%s\n" "$(basename "$f")" "$(sha256sum < "$f" | awk "{print \$1}")"; done' _ {} + 2>/dev/null) | sort -u > "$t1"
-  (cd "$d2" && find . -type d -name .git -prune -o -type f -exec sh -c 'for f; do printf "%s\t%s\n" "$(basename "$f")" "$(sha256sum < "$f" | awk "{print \$1}")"; done' _ {} + 2>/dev/null) | sort -u > "$t2"
-  echo "Only in $d1 (name+sha256sum):"
+  [[ $# -eq 2 && -d $1 && -d $2 ]] || { echo "usage: diff_tree_name <dir1> <dir2>" >&2; return 1; }
+  setopt local_options pipe_fail  # so a failing find/sha256sum is not hidden by the pipe
+  local -x LC_ALL=C               # byte-wise, locale-independent sort/comm
+  local t1=$(mktemp) t2=$(mktemp) rc=0
+  # Turns each "<hash>  ./dir/<name>" line into "<name><TAB><hash>".
+  local name_hash='{hash = $1; sub(/.*\//, ""); print $0 "\t" hash}'
+  (cd "$1" && find . -type d -name .git -prune -o -type f -exec sha256sum {} +) | awk "$name_hash" | sort -u > "$t1" || rc=1
+  (cd "$2" && find . -type d -name .git -prune -o -type f -exec sha256sum {} +) | awk "$name_hash" | sort -u > "$t2" || rc=1
+  echo "Only in ${1:A} (name+sha256sum):"
   comm -23 "$t1" "$t2"
-  echo "Only in $d2 (name+sha256sum):"
+  echo "Only in ${2:A} (name+sha256sum):"
   comm -13 "$t1" "$t2"
-  /usr/bin/rm -f "$t1" "$t2"
+  command rm -f "$t1" "$t2"
+  return $rc
 }
 
 # Copy a range of commits from one repo to another and reset author (keep dates).
